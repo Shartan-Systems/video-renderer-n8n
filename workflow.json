@@ -1,0 +1,377 @@
+{
+  "name": "Java & Spring Boot Daily YouTube Pipeline (AWS Bedrock)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "node-schedule-9am",
+      "name": "Daily 9 AM IST Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [180, 240]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-first-video",
+        "options": {}
+      },
+      "id": "node-webhook-startup",
+      "name": "Startup Webhook (5-Min Trigger)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position":,
+      "webhookId": "run-first-video-hook"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sheet1",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Status",
+              "lookupValue": "Pending"
+            }
+          ]
+        },
+        "options": {
+          "returnFirstMatch": true
+        }
+      },
+      "id": "node-sheets-get",
+      "name": "Get Next Pending Topic",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 320]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Generate a complete 3-language (English, Hindi, Marathi) animated YouTube video script for Day {{ $json.Day }}: \"{{ $json.Topic }}\".\n\nKey Concepts to Cover: {{ $json['Key Concepts'] }}\n\nReturn ONLY valid raw JSON (no markdown fences, no commentary) matching this exact schema:\n{\n  \"day\": {{ $json.Day }},\n  \"topic\": \"{{ $json.Topic }}\",\n  \"youtube_metadata\": {\n    \"en\": { \"title\": \"...\", \"description\": \"...\", \"tags\": [\"java\", \"springboot\"] },\n    \"hi\": { \"title\": \"...\", \"description\": \"...\", \"tags\": [\"java\", \"springboot\"] },\n    \"mr\": { \"title\": \"...\", \"description\": \"...\", \"tags\": [\"java\", \"springboot\"] }\n  },\n  \"scripts\": {\n    \"en\": {\n      \"scenes\": [\n        {\n          \"title\": \"Scene Title\",\n          \"bullet_points\": [\"Point 1\", \"Point 2\"],\n          \"code_snippet\": \"@SpringBootApplication\\npublic class App {}\",\n          \"narration_text\": \"Clear natural spoken English explanation...\",\n          \"duration_frames\": 240\n        }\n      ]\n    },\n    \"hi\": { \"scenes\": [ { \"title\": \"...\", \"bullet_points\": [\"...\"], \"code_snippet\": \"...\", \"narration_text\": \"Natural conversational Hindi in Devanagari script...\", \"duration_frames\": 240 } ] },\n    \"mr\": { \"scenes\": [ { \"title\": \"...\", \"bullet_points\": [\"...\"], \"code_snippet\": \"...\", \"narration_text\": \"Natural conversational Marathi in Devanagari script...\", \"duration_frames\": 240 } ] }\n  }\n}\n\nRules:\n1. Create 5 to 6 scenes per language (approx 45-60 seconds total per video).\n2. Keep Java/Spring Boot code snippets identical and syntactically valid across all 3 languages.\n3. Calculate duration_frames at 30fps based on narration length (approx 15 frames per word, minimum 180 frames per scene).",
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are a Senior Java & Spring Boot Architect and multilingual YouTube educator. Output strictly valid JSON only. Never wrap JSON in ```json markdown blocks."
+            }
+          ]
+        }
+      },
+      "id": "node-llm-chain",
+      "name": "Generate 3-Language Script",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [700, 320]
+    },
+    {
+      "parameters": {
+        "model": "apac.anthropic.claude-sonnet-4-20250514-v1:0",
+        "options": {
+          "maxTokensToSample": 8192,
+          "temperature": 0.4
+        }
+      },
+      "id": "node-aws-bedrock",
+      "name": "AWS Bedrock Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAwsBedrock",
+      "typeVersion": 1,
+      "position": [700, 540]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.text || '';\nconst cleaned = raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/i, '').trim();\nconst parsed = JSON.parse(cleaned);\nreturn [{ json: parsed }];"
+      },
+      "id": "node-parse-json",
+      "name": "Parse & Validate JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1020, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "node-render-remotion",
+      "name": "Render Videos & Thumbnails",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1260, 320]
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "YOUR_EMAIL@gmail.com",
+        "subject": "=🎬 Approve Day {{ $('Parse & Validate JSON').item.json.day }}: {{ $('Parse & Validate JSON').item.json.topic }}",
+        "message": "=<h2>Day {{ $('Parse & Validate JSON').item.json.day }}: {{ $('Parse & Validate JSON').item.json.topic }}</h2>\n<p>Your 3 animated videos and thumbnails are rendered and ready for review:</p>\n<ul>\n  <li><strong>English Video:</strong> <a href=\"https://yourdomain.com{{ $json.files.en }}\">Watch Preview</a> | <a href=\"https://yourdomain.com{{ $json.files.en_thumb }}\">View Thumbnail</a></li>\n  <li><strong>Hindi Video:</strong> <a href=\"https://yourdomain.com{{ $json.files.hi }}\">Watch Preview</a> | <a href=\"https://yourdomain.com{{ $json.files.hi_thumb }}\">View Thumbnail</a></li>\n  <li><strong>Marathi Video:</strong> <a href=\"https://yourdomain.com{{ $json.files.mr }}\">Watch Preview</a> | <a href=\"https://yourdomain.com{{ $json.files.mr_thumb }}\">View Thumbnail</a></li>\n</ul>\n<p>Click <strong>Approve</strong> below to publish all 3 videos to YouTube automatically.</p>",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {}
+      },
+      "id": "node-gmail-approval",
+      "name": "Gmail Approval Gate",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1500, 320]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.data.approved }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "node-if-approved",
+      "name": "Is Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1740, 320]
+    },
+    {
+      "parameters": {
+        "filePath": "=/opt/java-springboot-renderer/output/day_{{ $('Parse & Validate JSON').item.json.day }}_en.mp4",
+        "dataPropertyName": "video_en"
+      },
+      "id": "node-read-en",
+      "name": "Read English MP4",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [1980, 140]
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.en.title }}",
+        "regionCode": "IN",
+        "categoryId": "27",
+        "binaryPropertyName": "video_en",
+        "options": {
+          "description": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.en.description }}",
+          "privacyStatus": "public",
+          "tags": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.en.tags.join(',') }}"
+        }
+      },
+      "id": "node-yt-en",
+      "name": "Upload English YouTube",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [2220, 140]
+    },
+    {
+      "parameters": {
+        "filePath": "=/opt/java-springboot-renderer/output/day_{{ $('Parse & Validate JSON').item.json.day }}_hi.mp4",
+        "dataPropertyName": "video_hi"
+      },
+      "id": "node-read-hi",
+      "name": "Read Hindi MP4",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [1980, 320]
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.hi.title }}",
+        "regionCode": "IN",
+        "categoryId": "27",
+        "binaryPropertyName": "video_hi",
+        "options": {
+          "description": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.hi.description }}",
+          "privacyStatus": "public",
+          "tags": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.hi.tags.join(',') }}"
+        }
+      },
+      "id": "node-yt-hi",
+      "name": "Upload Hindi YouTube",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [2220, 320]
+    },
+    {
+      "parameters": {
+        "filePath": "=/opt/java-springboot-renderer/output/day_{{ $('Parse & Validate JSON').item.json.day }}_mr.mp4",
+        "dataPropertyName": "video_mr"
+      },
+      "id": "node-read-mr",
+      "name": "Read Marathi MP4",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [1980, 500]
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.mr.title }}",
+        "regionCode": "IN",
+        "categoryId": "27",
+        "binaryPropertyName": "video_mr",
+        "options": {
+          "description": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.mr.description }}",
+          "privacyStatus": "public",
+          "tags": "={{ $('Parse & Validate JSON').item.json.youtube_metadata.mr.tags.join(',') }}"
+        }
+      },
+      "id": "node-yt-mr",
+      "name": "Upload Marathi YouTube",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [2220, 500]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sheet1",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Day": "={{ $('Parse & Validate JSON').item.json.day }}",
+            "Status": "Published",
+            "English URL": "=youtu.be{{ $('Upload English YouTube').item.json.id }}",
+            "Hindi URL": "=youtu.be{{ $('Upload Hindi YouTube').item.json.id }}",
+            "Marathi URL": "=youtu.be{{ $('Upload Marathi YouTube').item.json.id }}"
+          },
+          "matchingColumns": ["Day"]
+        }
+      },
+      "id": "node-sheets-update",
+      "name": "Mark Published in Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2500, 320]
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "=127.0.0{{ $('Parse & Validate JSON').item.json.day }}",
+        "options": {}
+      },
+      "id": "node-cleanup-disk",
+      "name": "Cleanup Rendered Files",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2740, 320]
+    }
+  ],
+  "connections": {
+    "Daily 9 AM IST Trigger": {
+      "main": [
+        [{ "node": "Get Next Pending Topic", "type": "main", "index": 0 }]
+      ]
+    },
+    "Startup Webhook (5-Min Trigger)": {
+      "main": [
+        [{ "node": "Get Next Pending Topic", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Next Pending Topic": {
+      "main": [
+        [{ "node": "Generate 3-Language Script", "type": "main", "index": 0 }]
+      ]
+    },
+    "AWS Bedrock Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Generate 3-Language Script",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate 3-Language Script": {
+      "main": [
+        [{ "node": "Parse & Validate JSON", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse & Validate JSON": {
+      "main": [
+        [{ "node": "Render Videos & Thumbnails", "type": "main", "index": 0 }]
+      ]
+    },
+    "Render Videos & Thumbnails": {
+      "main": [[{ "node": "Gmail Approval Gate", "type": "main", "index": 0 }]]
+    },
+    "Gmail Approval Gate": {
+      "main": [[{ "node": "Is Approved?", "type": "main", "index": 0 }]]
+    },
+    "Is Approved?": {
+      "main": [
+        [
+          { "node": "Read English MP4", "type": "main", "index": 0 },
+          { "node": "Read Hindi MP4", "type": "main", "index": 0 },
+          { "node": "Read Marathi MP4", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Read English MP4": {
+      "main": [
+        [{ "node": "Upload English YouTube", "type": "main", "index": 0 }]
+      ]
+    },
+    "Read Hindi MP4": {
+      "main": [[{ "node": "Upload Hindi YouTube", "type": "main", "index": 0 }]]
+    },
+    "Read Marathi MP4": {
+      "main": [
+        [{ "node": "Upload Marathi YouTube", "type": "main", "index": 0 }]
+      ]
+    },
+    "Upload English YouTube": {
+      "main": [
+        [{ "node": "Mark Published in Sheet", "type": "main", "index": 0 }]
+      ]
+    },
+    "Mark Published in Sheet": {
+      "main": [
+        [{ "node": "Cleanup Rendered Files", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  }
+}
