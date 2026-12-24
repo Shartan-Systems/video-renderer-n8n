@@ -1,0 +1,255 @@
+const express = require("express");
+const fs = require("fs");
+const path = require("path");
+const { bundle } = require("@remotion/bundler");
+const { renderMedia, renderStill, selectComposition } = require("@remotion/renderer");
+const { enableTailwind } = require("@remotion/tailwind-v4");
+const { getAudioDurationInSeconds } = require("get-audio-duration");
+const { ElevenLabsClient } = require("@elevenlabs/elevenlabs-js");
+
+const app = express();
+app.use(express.json({ limit: "50mb" }));
+app.use("/output", express.static(path.join(__dirname, "output")));
+
+const LANGUAGE_CONFIG = {
+  en: { label: "English", voiceId: "tnSpp4vdxKPjI9w0GnoV" },
+  hi: { label: "Hindi", voiceId: "tnSpp4vdxKPjI9w0GnoV" },
+  mr: { label: "Marathi", voiceId: "tnSpp4vdxKPjI9w0GnoV" },
+};
+
+const elevenlabs = new ElevenLabsClient({
+  apiKey: process.env.ELEVENLABS_API_KEY,
+  timeout: 120000,
+});
+
+function createLimiter(maxConcurrent) {
+  let active = 0;
+  const queue = [];
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      const run = () => {
+        active++;
+        fn()
+          .then(resolve)
+          .catch(reject)
+          .finally(() => {
+            active--;
+            if (queue.length > 0) queue.shift()();
+          });
+      };
+      if (active < maxConcurrent) run();
+      else queue.push(run);
+    });
+}
+
+const limitElevenLabs = createLimiter(3);
+const limitRemotionRender = createLimiter(1);
+
+let cachedBundlePromise = null;
+function getRemotionBundle() {
+  if (!cachedBundlePromise) {
+    console.log("Bundling Remotion project with Tailwind...");
+    cachedBundlePromise = bundle({
+      entryPoint: path.resolve("./src/index.ts"),
+      webpackOverride: (config) => enableTailwind(config),
+    });
+  }
+  return cachedBundlePromise;
+}
+
+async function generateVoiceover(text, voiceId, filePath) {
+  return limitElevenLabs(async () => {
+    const audioStream = await elevenlabs.textToSpeech.convert(voiceId, {
+      text: text,
+      modelId: "eleven_multilingual_v2",
+      outputFormat: "mp3_44100_128",
+    });
+    await fs.promises.writeFile(filePath, audioStream);
+    const durationSec = await getAudioDurationInSeconds(filePath);
+    return Math.ceil(durationSec * 30) + 12;
+  });
+}
+
+async function renderLanguageAssets({
+  langCode,
+  config,
+  scenes,
+  meta,
+  day,
+  topic,
+  outDir,
+  bundleLocation,
+}) {
+  const preparedScenes = await Promise.all(
+    scenes.map(async (scene, i) => {
+      const sceneNumber = scene.scene_number || i + 1;
+      const audioFile = path.join(outDir, `scene_${sceneNumber}_${langCode}.mp3`);
+      const durationFrames = await generateVoiceover(
+        scene.narration_text,
+        config.voiceId,
+        audioFile
+      );
+
+      const visualType =
+        scene.visual_type ||
+        (scene.code_snippet && scene.code_snippet.trim().length > 0
+          ? "code_walkthrough"
+          : "flow_diagram");
+
+      const visualContent =
+        scene.visual_prompt_or_code ||
+        (visualType === "code_walkthrough"
+          ? scene.code_snippet
+          : Array.isArray(scene.bullet_points)
+          ? scene.bullet_points.join(" -> ")
+          : scene.title || "");
+
+      return {
+        ...scene,
+        scene_number: sceneNumber,
+        duration_frames: durationFrames,
+        audio_url: `http://127.0.0:3000/output/day_${day}/scene_${sceneNumber}_${langCode}.mp3`,
+        visual_type: visualType,
+        visual_prompt_or_code: visualContent,
+        subtitle: scene.subtitle || scene.narration_text,
+      };
+    })
+  );
+
+  return limitRemotionRender(async () => {
+    // 1. Render 1280x720 Thumbnail PNG
+    const thumbData = meta?.thumbnail || {};
+    const thumbProps = {
+      day,
+      topic,
+      language: config.label,
+      hook_headline: thumbData.hook_headline || topic,
+      sub_badge: thumbData.sub_badge || "JAVA & SPRING BOOT",
+      diagram_pills: Array.isArray(thumbData.diagram_pills) ? thumbData.diagram_pills : [],
+    };
+
+    const thumbComp = await selectComposition({
+      serveUrl: bundleLocation,
+      id: "JavaThumbnail",
+      inputProps: thumbProps,
+    });
+
+    const thumbPath = path.join(outDir, `day_${day}_${langCode}_thumb.png`);
+    await renderStill({
+      composition: thumbComp,
+      serveUrl: bundleLocation,
+      output: thumbPath,
+      inputProps: thumbProps,
+    });
+
+    // 2. Render MP4 Video
+    const inputProps = {
+      day,
+      topic,
+      language: config.label,
+      scenes: preparedScenes,
+    };
+
+    const composition = await selectComposition({
+      serveUrl: bundleLocation,
+      id: "JavaSpringVideo",
+      inputProps,
+    });
+
+    const videoPath = path.join(outDir, `day_${day}_${langCode}.mp4`);
+    await renderMedia({
+      composition,
+      serveUrl: bundleLocation,
+      codec: "h264",
+      x264Preset: "veryfast",
+      outputLocation: videoPath,
+      inputProps,
+      concurrency: 2,
+    });
+
+    return [
+      [langCode, `https://videos.sharatansystems.com/output/day_${day}/day_${day}_${langCode}.mp4`],
+      [`${langCode}_thumb`, `https://videos.sharatansystems.com/output/day_${day}/day_${day}_${langCode}_thumb.png`],
+    ];
+  });
+}
+
+async function processRenderJob({ day, topic, scripts, youtube_metadata, callback_url }) {
+  const outDir = path.join(__dirname, "output", `day_${day}`);
+  fs.mkdirSync(outDir, { recursive: true });
+  const bundleLocation = await getRemotionBundle();
+
+  const activeLanguages = Object.entries(LANGUAGE_CONFIG).filter(
+    ([langCode]) =>
+      Array.isArray(scripts[langCode]?.scenes) && scripts[langCode].scenes.length > 0
+  );
+
+  const resultsNested = await Promise.all(
+    activeLanguages.map(([langCode, config]) =>
+      renderLanguageAssets({
+        langCode,
+        config,
+        scenes: scripts[langCode].scenes,
+        meta: youtube_metadata?.[langCode] || {},
+        day,
+        topic,
+        outDir,
+        bundleLocation,
+      })
+    )
+  );
+
+  const renderedVideos = Object.fromEntries(resultsNested.flat());
+  console.log("Render completed: ", renderedVideos);
+
+  if (callback_url) {
+    console.log("Posting results to n8n webhook: ", callback_url);
+    await fetch(callback_url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "success", day, topic, videos: renderedVideos }),
+    });
+  }
+  return renderedVideos;
+}
+
+app.post("/render", async (req, res) => {
+  try {
+    const { day, topic, scripts, youtube_metadata, callback_url } = req.body;
+    if (!scripts || typeof scripts !== "object") {
+      return res.status(400).json({ error: "Missing 'scripts' object in request body" });
+    }
+
+    if (callback_url) {
+      res.status(202).json({ status: "accepted", message: "Rendering started in background" });
+      processRenderJob({ day, topic, scripts, youtube_metadata, callback_url }).catch(async (err) => {
+        console.error("Background render failed:", err);
+        await fetch(callback_url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "error", error: err.message }),
+        }).catch(() => {});
+      });
+      return;
+    }
+
+    const videos = await processRenderJob({ day, topic, scripts, youtube_metadata });
+    res.json({ status: "success", videos });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/health", (req, res) => res.status(200).json({ status: "ok" }));
+
+getRemotionBundle()
+  .then(() => {
+    app.listen(3000, () =>
+      console.log("Remotion Render Server running on http://localhost:3000")
+    );
+  })
+  .catch((err) => {
+    console.error("Failed to bundle Remotion project on startup:", err);
+    process.exit(1);
+  });
